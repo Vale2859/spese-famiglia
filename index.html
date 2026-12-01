@@ -9,7 +9,7 @@
 <meta name="apple-mobile-web-app-title" content="Spese Famiglia">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-192.png">
-<title>Spese Famiglia v83 · Saldo corretto</title>
+<title>Spese Famiglia v84 · Saldo a fine mese</title>
 <style>
 :root{
   --ink:#10243f;--muted:#718096;--line:#dfe7ef;
@@ -522,6 +522,12 @@ input, select, button {
 .v71Donut{height:165px;width:165px;border-radius:50%;margin:5px auto 14px;display:grid;place-items:center}.v71DonutCenter{width:115px;height:115px;border-radius:50%;background:white;display:flex;align-items:center;justify-content:center;flex-direction:column;font-size:12px;color:#789}.v71DonutCenter strong{font-size:17px;color:#183657}
 .v71ImportOverlay{position:absolute;inset:0;z-index:2;background:#f7faff;border-radius:25px;padding:18px;overflow:auto}.v71ImportOverlay[hidden]{display:none}.v71ImportTop{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:13px}.v71ImportTop h3{margin:0;font-size:19px;color:#183758}.v71ImportTop button{border:0;border-radius:10px;background:#e7f1ff;padding:9px}.v71Upload{border:2px dashed #a8c8ef;background:white;border-radius:17px;padding:25px 15px;text-align:center}.v71Upload input{max-width:100%;font-size:12px}.v71Preview{margin:14px 0}.v71PreviewRow{display:flex;align-items:center;gap:9px;background:white;border:1px solid #e4edf7;border-radius:11px;margin-bottom:7px;padding:10px 7px;font-size:12px}.v71PreviewRow .v71LineName{flex:1}.v71PreviewRow select{max-width:105px;font-size:11px;padding:5px}.v71PreviewRow input{width:17px;height:17px}.v71PreviewRow b{white-space:nowrap}.v71ImportNote{font-size:12px;color:#647d96;line-height:1.5;margin:10px 0}.v71FullButton{background:#167aee;color:white;border:0;border-radius:12px;padding:13px;width:100%;font-weight:850;margin:10px 0}.v71Empty{text-align:center;color:#8294a8;padding:18px 8px;font-size:13px;line-height:1.5}
 
+/* v84: monthly closing balance first, with a readable daily reference. */
+#balanceTotal{font-size:clamp(24px,6.5vw,29px)!important;line-height:1.12!important}
+#balanceSub{font-size:12px!important;line-height:1.45!important;color:#405b72!important;margin-top:5px!important}
+#balanceSub .balanceTodayLine{display:block}
+#balanceSub strong{font-size:14px;font-weight:850;color:#245674}
+#balanceSub .balanceEditHint{display:block;font-size:10px;font-weight:650;margin-top:2px;color:#526b80}
 </style>
 <style>
 .categoryPanel{margin:12px 10px 18px;padding:16px 12px;background:#fff;border-radius:19px;box-shadow:0 3px 14px #20305012}.categoryHeading{font-size:13px;font-weight:900;color:#32486d;margin-bottom:12px}.categoryLayout{display:flex;align-items:center;justify-content:center;gap:17px;flex-wrap:wrap}.categoryDonut{width:170px;height:170px;flex-shrink:0;border-radius:50%;display:grid;place-items:center;position:relative}.categoryDonut:before{content:'';position:absolute;inset:28px;border-radius:50%;background:white}.categoryCenter{position:relative;text-align:center;font-weight:900;font-size:12px;max-width:105px;overflow-wrap:anywhere}.categoryCenter strong{display:block;font-size:17px;margin-top:4px}.categoryLegend{flex:1;min-width:145px;max-width:340px}.categoryLegend button{display:flex;align-items:center;gap:7px;width:100%;border:0;background:transparent;padding:6px 3px;text-align:left;font-size:12px;color:#25334a;cursor:pointer}.categoryLegend button.active{background:#edf3ff;border-radius:7px}.categoryDot{width:10px;height:10px;flex:none;border-radius:50%}.categoryLegend .categoryPercent{margin-left:auto;font-weight:800}.colName{overflow-wrap:anywhere;word-break:normal}
@@ -863,7 +869,7 @@ button{cursor:pointer}button:focus-visible,[role=button]:focus-visible{outline:3
       <div class="balanceHint">
         Inserisci il saldo che vedi in banca oggi, già comprensivo dei movimenti di oggi.
         Le voci già registrate fino a oggi non vengono conteggiate di nuovo. Da questo riferimento il saldo cambia alle scadenze successive; una nuova entrata ricevuta lo aumenta subito.
-        Nella Home trovi il saldo previsto di oggi e, sotto, quello di fine mese. Le voci senza giorno entrano nella previsione di fine mese. Puoi riallineare il saldo alla banca quando vuoi.
+        Nella Home trovi in grande il saldo previsto a fine mese e, sotto, il saldo di oggi. Le voci senza giorno entrano nella previsione di fine mese. Puoi riallineare il saldo alla banca quando vuoi.
       </div>
     </div>
   </div>
@@ -1288,17 +1294,16 @@ function v48FitTwoRows(){
   lists.forEach((list,index)=>{list.scrollTop=positions[index]});
 }
 function renderBalance(){
-  const k=key(),today=v83Date(),current=k===today.slice(0,7)&&data.balance?.anchorIsCurrent;
-  const v=current?v83BalanceAt(today):projectedBalance(k),title=$("balanceTitle"),value=$("balanceTotal"),sub=$("balanceSub");
+  const k=key(),today=v83Date(),v=projectedBalance(k),title=$("balanceTitle"),value=$("balanceTotal"),sub=$("balanceSub");
   if(v===null){title.textContent="SALDO TOTALE";value.textContent="Imposta saldo";sub.textContent="Inserisci il saldo reale del conto per attivare le previsioni";return}
-  value.textContent=euro(v);
-  if(current){
-    title.textContent="SALDO PREVISTO OGGI";
-    sub.textContent="Al "+today.slice(8)+"/"+today.slice(5,7)+" · fine mese "+euro(projectedBalance(k))+" · tocca per aggiornare";
-  }else{
-    title.textContent=cmp(k,data.balance.anchorMonth)<0?"SALDO FINALE STIMATO":"SALDO FINALE PREVISTO";
-    sub.textContent="Al "+v83MonthEnd(k).slice(8)+"/"+k.slice(5,7)+" · riferimento al saldo reale di "+label(data.balance.anchorMonth);
+  title.textContent=cmp(k,data.balance.anchorMonth)<0?"SALDO FINALE STIMATO":"SALDO PREVISTO A FINE MESE";
+  value.textContent=euro(v);sub.replaceChildren();
+  if(data.balance.anchorIsCurrent){
+    const line=document.createElement("span"),amount=document.createElement("strong");line.className="balanceTodayLine";
+    amount.textContent=euro(v83BalanceAt(today));
+    line.append(document.createTextNode("Saldo di oggi ("+today.slice(8)+"/"+today.slice(5,7)+"): "),amount);sub.append(line);
   }
+  const hint=document.createElement("span");hint.className="balanceEditHint";hint.textContent="Tocca per aggiornare il saldo reale";sub.append(hint);
 }
 function render(){realKey=v83Date().slice(0,7);syncCategoryOptions();renderPending();$("monthName").textContent=ML[cm];$("monthYear").textContent=cy;$("futureBanner").style.display=future()?"block":"none";$("incomeTotal").textContent=euro(sum("income"));renderIncome();$("fixedTotal").textContent=euro(sum("fixed"));renderCol("fixed","fixedRows");$("needsTotal").textContent=euro(sum("needs"));renderCol("needs","needsRows");renderCategories();$("expenseTotal").textContent=euro(expenses());$("allExpenses").textContent=euro(expenses());$("savingTotal").textContent=euro(sum("income")-expenses());renderBalance();v48FitTwoRows()}
 $("prevMonth").onclick=()=>{const d=new Date(cy,cm-1,1);if(d.getFullYear()<2026)return;cy=d.getFullYear();cm=d.getMonth();render()};
@@ -1527,7 +1532,7 @@ function getBackupFileName(){
 async function exportBackup(){
   const payload={
     app:"Spese Famiglia",
-    version:"v83",
+    version:"v84",
     exportedAt:new Date().toISOString(),
     data:JSON.parse(JSON.stringify(data))
   };
@@ -1666,7 +1671,7 @@ function restoreFromBackup(file){
   reader.onload=()=>{
     try{
       const restored=validateImportedArchive(JSON.parse(reader.result));
-      const snapshot={app:"Spese Famiglia",version:"v83",reason:"pre-import",createdAt:new Date().toISOString(),data:JSON.parse(JSON.stringify(data))};
+      const snapshot={app:"Spese Famiglia",version:"v84",reason:"pre-import",createdAt:new Date().toISOString(),data:JSON.parse(JSON.stringify(data))};
       // Keep this copy separate from the daily backup that save/render may refresh.
       localStorage.setItem(PRE_IMPORT_BACKUP_KEY,JSON.stringify(snapshot));
       localStorage.setItem(KEY,JSON.stringify(restored));
