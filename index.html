@@ -9,7 +9,7 @@
 <meta name="apple-mobile-web-app-title" content="Spese Famiglia">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-192.png">
-<title>Spese Famiglia v48 · Compatta</title>
+<title>Spese Famiglia v83 · Saldo corretto</title>
 <style>
 :root{
   --ink:#10243f;--muted:#718096;--line:#dfe7ef;
@@ -861,9 +861,9 @@ button{cursor:pointer}button:focus-visible,[role=button]:focus-visible{outline:3
       <button class="primary" id="saveBalanceBtn">💰 Aggiorna saldo reale</button>
       <button class="soft" id="clearBalanceBtn">Azzera impostazione saldo</button>
       <div class="balanceHint">
-        Inserisci il saldo che vedi realmente sul conto oggi. Questo valore è il punto di partenza della previsione.
-        Per il mese corrente l’app calcola il saldo finale previsto facendo: saldo attuale + tutte le entrate del mese − tutte le uscite del mese.
-        I mesi successivi partono dal saldo finale del mese precedente e continuano automaticamente. Puoi aggiornare il saldo reale in qualsiasi momento: tutte le previsioni future si ricalcolano da sole.
+        Inserisci il saldo che vedi in banca oggi, già comprensivo dei movimenti di oggi.
+        Le voci già registrate fino a oggi non vengono conteggiate di nuovo. Da questo riferimento il saldo cambia alle scadenze successive; una nuova entrata ricevuta lo aumenta subito.
+        Nella Home trovi il saldo previsto di oggi e, sotto, quello di fine mese. Le voci senza giorno entrano nella previsione di fine mese. Puoi riallineare il saldo alla banca quando vuoi.
       </div>
     </div>
   </div>
@@ -935,7 +935,7 @@ function mergeOldPolicies(){
 }
 mergeOldPolicies();
 // Existing user records are never removed automatically during an update.
-const now=new Date();const realKey=now.getFullYear()+"-"+String(now.getMonth()+1).padStart(2,"0");
+const now=new Date();let realKey=now.getFullYear()+"-"+String(now.getMonth()+1).padStart(2,"0");
 let cy=Math.max(2026,now.getFullYear()),cm=(cy===now.getFullYear()?now.getMonth():0);
 let pendingEdit=null,pendingDelete=null,lastDetail=null;
 let v71Period=realKey,v71Mode='month',v71Filter='categories',v71ImportRows=[];
@@ -951,7 +951,7 @@ function future(k=key()){return cmp(k,realKey)>0}
 
 function amountForRule(rule,k){const {y,m}=split(k),s=rule.schedule||{kind:"monthly"};if(s.kind==="monthly")return rule.amount;if(s.kind==="annual")return m===s.month?rule.amount:null;if(s.kind==="selectedYearly")return s.amounts&&s.amounts[m]!=null?Number(s.amounts[m]):null;if(s.kind==="selectedOneYear")return y===s.year&&s.amounts&&s.amounts[m]!=null?Number(s.amounts[m]):null;return null}
 function ruleActive(rule,k){if(cmp(k,rule.start)<0)return false;if(rule.end&&cmp(k,rule.end)>0)return false;if((rule.skip||[]).includes(k))return false;return amountForRule(rule,k)!=null}
-function materialize(k){if(cmp(k,BASE)<0)return;ensure(k);Object.values(data.rules).forEach(rule=>{if(!ruleActive(rule,k))return;const amt=amountForRule(rule,k),a=data.months[k][rule.type];if(!a.some(x=>x.ruleId===rule.id || (rule.id.startsWith("v61-recurring-") && String(x.name).toLowerCase().replace(/[^a-z0-9]/g,"")===String(rule.name).toLowerCase().replace(/[^a-z0-9]/g,"") && Math.abs(Number(x.amount)-amt)<.01)))a.push({id:"i-"+rule.id+"-"+k,name:rule.name,amount:amt,ruleId:rule.id,dueDay:rule.dueDay??null,paid:!!rule.paid,expenseCategory:rule.expenseCategory||expenseCategory(rule.name),categoryManual:!!rule.categoryManual})})}
+function materialize(k){if(cmp(k,BASE)<0)return;ensure(k);Object.values(data.rules).forEach(rule=>{if(!ruleActive(rule,k))return;const amt=amountForRule(rule,k),a=data.months[k][rule.type];if(!a.some(x=>x.ruleId===rule.id || (rule.id.startsWith("v61-recurring-") && String(x.name).toLowerCase().replace(/[^a-z0-9]/g,"")===String(rule.name).toLowerCase().replace(/[^a-z0-9]/g,"") && Math.abs(Number(x.amount)-amt)<.01)))a.push({id:"i-"+rule.id+"-"+k,name:rule.name,amount:amt,ruleId:rule.id,dueDay:rule.dueDay??null,paid:false,expenseCategory:rule.expenseCategory||expenseCategory(rule.name),categoryManual:!!rule.categoryManual})})}
 function items(type,k=key()){ensure(k);if(cmp(k,BASE)>=0)materialize(k);return data.months[k][type]}
 function sum(type){return items(type).reduce((s,x)=>s+Number(x.amount||0),0)}
 function expenses(){return sum("fixed")+sum("policies")+sum("needs")}
@@ -963,78 +963,100 @@ function netForMonth(k){
 function nextMonthKey(k){const {y,m}=split(k),d=new Date(y,m+1,1);return key(d.getFullYear(),d.getMonth())}
 function previousMonthKey(k){const {y,m}=split(k),d=new Date(y,m-1,1);return key(d.getFullYear(),d.getMonth())}
 function balanceConfigured(){return !!(data.balance&&Number.isFinite(Number(data.balance.amount))&&data.balance.anchorMonth)}
-// Snapshot of the payments already included when the real bank balance was recorded.
-function v80ItemKey(type,item){return type+'|'+String(item.name||'').trim().toLowerCase()+'|'+Number(item.amount||0).toFixed(2)}
-function v80Snapshot(day){
-  const result={};const k=data.balance.anchorMonth;
-  for(const type of ['fixed','needs','policies'])for(const item of items(type,k)){
-    const fingerprint=v80ItemKey(type,item);const d=dayOf(item);
-    (result[fingerprint]??=[]).push({amount:Number(item.amount||0),paid:!!item.paid||d!==null&&d<=day});
-  }
-  return result;
+// A bank balance is an observation at the end of its calendar day. Existing
+// movements covered by it must never be applied a second time. Later entries
+// remain separate deltas, so adding/editing/removing one is recalculated once.
+function v83Date(date=new Date()){
+  return date.getFullYear()+'-'+String(date.getMonth()+1).padStart(2,'0')+'-'+String(date.getDate()).padStart(2,'0');
 }
-function v80EnsureSnapshot(){
-  if(!balanceConfigured()||!data.balance.anchorIsCurrent||data.balance.paymentSnapshot)return;
-  const d=data.balance.updatedAt?new Date(data.balance.updatedAt):new Date();
-  const anchorDay=Number.isFinite(d.getTime())?d.getDate():new Date().getDate();
-  data.balance.paymentSnapshot=v80Snapshot(anchorDay);
-  try{localStorage.setItem(KEY,JSON.stringify(data))}catch(e){console.warn('Snapshot non salvato',e)}
+function v83ValidDate(value){
+  if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(value))return false;
+  const d=new Date(value+'T12:00:00');return Number.isFinite(d.getTime())&&v83Date(d)===value;
 }
-function v80CurrentNet(targetDay){
-  v80EnsureSnapshot();const original=data.balance.paymentSnapshot||{},k=data.balance.anchorMonth;
-  let result=0;const seen={};
-  for(const type of ['fixed','needs','policies'])for(const item of items(type,k)){
-    const fingerprint=v80ItemKey(type,item),index=seen[fingerprint]||0;seen[fingerprint]=index+1;
-    const old=(original[fingerprint]||[])[index];const d=dayOf(item);
-    const paid=!!item.paid||(d!==null&&d<=targetDay);
-    result+=((old?.paid?1:0)-(paid?1:0))*Number(item.amount||0);
-  }
-  // Include items that were removed after the bank balance was recorded.
-  for(const [fingerprint,rows] of Object.entries(original)){
-    const used=seen[fingerprint]||0;
-    for(const old of rows.slice(used))if(old.paid)result+=Number(old.amount||0);
-  }
-  // Incoming movements still follow their scheduled day, independent of expense payment status.
-  const raw=String(data.balance.updatedAt||'');const parsed=raw?new Date(raw):new Date();
-  const anchorDay=Number.isFinite(parsed.getTime())?parsed.getDate():new Date().getDate();
-  if(targetDay>anchorDay)for(const item of items('income',k)){
-    const d=dayOf(item);if(d!==null&&d>anchorDay&&d<=targetDay)result+=Number(item.amount||0);
-  }
-  return result;
+function v83MonthEnd(month){
+  const {y,m}=split(month);return month+'-'+String(new Date(y,m+1,0).getDate()).padStart(2,'0');
 }
-function v80MonthNet(k){
-  const inc=items('income',k).reduce((sum,item)=>sum+Number(item.amount||0),0);
-  const out=['fixed','needs','policies'].reduce((sum,type)=>sum+items(type,k).reduce((sub,item)=>{
-    const d=dayOf(item);return sub+(item.paid||d!==null?Number(item.amount||0):0);
-  },0),0);
-  return inc-out;
+function v83AnchorDate(){
+  const b=data.balance;
+  if(v83ValidDate(b.anchorDate)&&b.anchorDate.slice(0,7)===b.anchorMonth)return b.anchorDate;
+  const d=new Date(b.updatedAt||'');
+  if(Number.isFinite(d.getTime())&&v83Date(d).slice(0,7)===b.anchorMonth)return v83Date(d);
+  return b.anchorMonth+'-01';
 }
-
-function projectedBalance(k=key()){
+function v83Identity(item){return String(item.balanceMovementId||item.id||item.ruleId||JSON.stringify([item.name,item.amount,item.dueDay]));}
+function v83MovementDate(type,item,month){
+  // Explicit receipt/payment dates record actions after the bank observation.
+  const actual=type==='income'?item.receivedDate:(item.paid?item.paidDate:null);
+  if(v83ValidDate(actual)&&actual.slice(0,7)===month)return actual;
+  if(v83ValidDate(item.bankDate)&&item.bankDate.slice(0,7)===month)return item.bankDate;
+  const day=dayOf(item);
+  if(day!==null){const last=Number(v83MonthEnd(month).slice(8));return month+'-'+String(Math.min(day,last)).padStart(2,'0');}
+  if(type==='income'&&v83ValidDate(item.recordedDate)&&item.recordedDate.slice(0,7)===month)return item.recordedDate;
+  if(type!=='income'&&item.paid)return month+'-01';
+  // An undated budget item belongs to the closing forecast, not an invented
+  // payment today. Entering a day makes it part of the daily forecast.
+  return v83MonthEnd(month);
+}
+function v83CaptureSnapshot(legacy=false){
+  const month=data.balance.anchorMonth,asOf=v83AnchorDate(),records=[],seen=new Map(),oldSeen=new Map();
+  const previous=legacy?data.balance.paymentSnapshot:null;
+  for(const type of ['income','fixed','needs','policies'])for(const item of items(type,month)){
+    const identity=v83Identity(item),token=type+'|'+identity,occurrence=seen.get(token)||0;seen.set(token,occurrence+1);
+    let included=v83MovementDate(type,item,month)<=asOf;
+    if(type==='income'&&dayOf(item)===null&&!item.bankDate&&!item.recordedDate)included=true;
+    if(type!=='income'&&item.paid)included=true;
+    // v80-v82 recorded expense states without stable ids. Use that observation
+    // once when upgrading, then retain identities independent of names/prices.
+    if(type!=='income'&&previous){
+      const fingerprint=type+'|'+String(item.name||'').trim().toLowerCase()+'|'+Number(item.amount||0).toFixed(2);
+      const index=oldSeen.get(fingerprint)||0;oldSeen.set(fingerprint,index+1);
+      const old=Object.hasOwn(previous,fingerprint)&&Array.isArray(previous[fingerprint])?previous[fingerprint][index]:null;
+      if(old)included=!!old.paid;
+    }
+    records.push({type,identity,occurrence,included});
+  }
+  return {schemaVersion:1,month,asOf,records};
+}
+function v83EnsureSnapshot(){
+  if(!balanceConfigured()||!data.balance.anchorIsCurrent)return;
+  if(data.balance.movementSnapshot?.schemaVersion===1&&Array.isArray(data.balance.movementSnapshot.records))return;
+  const backupKey=KEY+'_beforeBalance_v83';
+  try{if(!localStorage.getItem(backupKey))localStorage.setItem(backupKey,JSON.stringify({app:'Spese Famiglia',version:'v82',reason:'prima-calcolo-saldo-v83',createdAt:new Date().toISOString(),data}));}catch(e){console.warn('Copia precedente del saldo non disponibile',e)}
+  data.balance.anchorDate=v83AnchorDate();
+  data.balance.movementSnapshot=v83CaptureSnapshot(true);
+  data.balance.calculationVersion=83;
+  try{localStorage.setItem(KEY,JSON.stringify(data))}catch(e){console.warn('Riferimento del saldo non salvato',e)}
+}
+function v83BalanceAt(date){
   if(!balanceConfigured())return null;
-  const anchor=data.balance.anchorMonth,base=Number(data.balance.amount);
-  if(data.balance.anchorIsCurrent){
-    if(k===anchor){
-      // Mostra il saldo di chiusura del mese, non quello alla data odierna.
-      return base+v80CurrentNet(31);
+  const month=date.slice(0,7),anchor=data.balance.anchorMonth;
+  if(!data.balance.anchorIsCurrent||cmp(month,anchor)<0)return v83LegacyBalance(month);
+  v83EnsureSnapshot();
+  const snapshot=data.balance.movementSnapshot,covered=new Map(snapshot.records.map(r=>[r.type+'|'+r.identity+'|'+r.occurrence,r.included]));
+  let total=Math.round(Number(data.balance.amount)*100),cur=anchor,guard=0;
+  while(cmp(cur,month)<=0&&guard++<1200){
+    const through=cur===month?date:v83MonthEnd(cur),seen=new Map();
+    for(const type of ['income','fixed','needs','policies'])for(const item of items(type,cur)){
+      const token=type+'|'+v83Identity(item),occurrence=seen.get(token)||0;seen.set(token,occurrence+1);
+      if(cur===anchor&&covered.get(token+'|'+occurrence))continue;
+      // Importing old bank statement history does not create new cash today.
+      if(item.bankImported&&v83ValidDate(item.bankDate)&&item.bankDate<=snapshot.asOf)continue;
+      if(v83MovementDate(type,item,cur)>through)continue;
+      const amount=Math.round(Number(item.amount||0)*100);total+=(type==='income'?amount:-amount);
     }
-    if(cmp(k,anchor)>0){
-      let value=base+v80CurrentNet(31),cur=nextMonthKey(anchor),guard=0;
-      while(cmp(cur,k)<=0&&guard++<1200){value+=v80MonthNet(cur);cur=nextMonthKey(cur)}
-      return value;
-    }
-    let value=base,cur=anchor,guard=0;
-    while(cmp(cur,k)>0&&guard++<1200){value-=netForMonth(cur);cur=previousMonthKey(cur)}
-    return value;
+    cur=nextMonthKey(cur);
   }
-  if(cmp(k,anchor)>=0){
-    let total=base,cur=anchor,guard=0;
-    while(cmp(cur,k)<=0&&guard++<1200){total+=netForMonth(cur);cur=nextMonthKey(cur)}
-    return total;
-  }
-  let total=base,cur=previousMonthKey(anchor),guard=0;
-  while(cmp(cur,k)>=0&&guard++<1200){total-=netForMonth(cur);cur=previousMonthKey(cur)}
-  return total;
+  return total/100;
+}
+function v83LegacyBalance(month){
+  const anchor=data.balance.anchorMonth;let total=Number(data.balance.amount),cur=anchor,guard=0;
+  if(data.balance.anchorIsCurrent){while(cmp(cur,month)>0&&guard++<1200){total-=netForMonth(cur);cur=previousMonthKey(cur);}return total;}
+  if(cmp(month,anchor)>=0){while(cmp(cur,month)<=0&&guard++<1200){total+=netForMonth(cur);cur=nextMonthKey(cur);}return total;}
+  cur=previousMonthKey(anchor);while(cmp(cur,month)>=0&&guard++<1200){total-=netForMonth(cur);cur=previousMonthKey(cur);}return total;
+}
+function projectedBalance(month=key()){
+  if(!balanceConfigured())return null;
+  return v83BalanceAt(v83MonthEnd(month));
 }
 
 function save(){try{localStorage.setItem(KEY,JSON.stringify(data))}catch(e){alert("Salvataggio non riuscito: memoria del browser non disponibile o piena. Esporta un backup e libera spazio.");return}try{dailyBackup()}catch(e){console.warn("Backup automatico non disponibile",e)}render()}
@@ -1070,7 +1092,7 @@ function renderPending(){
    const receiptMonth=key();
    if(!confirm('Confermi di aver ricevuto '+euro(x.amount)+'? Verrà registrato in '+label(receiptMonth)+'.'))return;
    ensure(receiptMonth);
-   data.months[receiptMonth].income.push({id:'p-'+Date.now()+'-'+Math.random().toString(36).slice(2),name:x.name,amount:Number(x.amount),receivedFromPending:true,originMonth:x.originMonth||null});
+   data.months[receiptMonth].income.push({id:'p-'+Date.now()+'-'+Math.random().toString(36).slice(2),name:x.name,amount:Number(x.amount),receivedFromPending:true,receivedDate:receiptMonth===v83Date().slice(0,7)?v83Date():receiptMonth+"-01",dueDay:receiptMonth===v83Date().slice(0,7)?new Date().getDate():1,originMonth:x.originMonth||null});
    data.pendingIncome=data.pendingIncome.filter(y=>y.id!==x.id);save();
   };
   const del=document.createElement('button');del.textContent='✕';del.title='Elimina';
@@ -1266,20 +1288,19 @@ function v48FitTwoRows(){
   lists.forEach((list,index)=>{list.scrollTop=positions[index]});
 }
 function renderBalance(){
-  const k=key(),v=projectedBalance(k),title=$("balanceTitle"),value=$("balanceTotal"),sub=$("balanceSub");
+  const k=key(),today=v83Date(),current=k===today.slice(0,7)&&data.balance?.anchorIsCurrent;
+  const v=current?v83BalanceAt(today):projectedBalance(k),title=$("balanceTitle"),value=$("balanceTotal"),sub=$("balanceSub");
   if(v===null){title.textContent="SALDO TOTALE";value.textContent="Imposta saldo";sub.textContent="Inserisci il saldo reale del conto per attivare le previsioni";return}
-  const anchor=data.balance.anchorMonth;
-  title.textContent="SALDO FINALE PREVISTO";
   value.textContent=euro(v);
-  if(k===anchor){
-    sub.textContent="Saldo previsto a fine mese, considerando i movimenti ancora da contabilizzare";
-  }else if(cmp(k,anchor)>0){
-    sub.textContent="Saldo previsto a fine mese · partenza dal saldo reale di "+label(anchor);
+  if(current){
+    title.textContent="SALDO PREVISTO OGGI";
+    sub.textContent="Al "+today.slice(8)+"/"+today.slice(5,7)+" · fine mese "+euro(projectedBalance(k))+" · tocca per aggiornare";
   }else{
-    sub.textContent="Saldo finale stimato del mese · riferimento "+label(anchor);
+    title.textContent=cmp(k,data.balance.anchorMonth)<0?"SALDO FINALE STIMATO":"SALDO FINALE PREVISTO";
+    sub.textContent="Al "+v83MonthEnd(k).slice(8)+"/"+k.slice(5,7)+" · riferimento al saldo reale di "+label(data.balance.anchorMonth);
   }
 }
-function render(){syncCategoryOptions();renderPending();$("monthName").textContent=ML[cm];$("monthYear").textContent=cy;$("futureBanner").style.display=future()?"block":"none";$("incomeTotal").textContent=euro(sum("income"));renderIncome();$("fixedTotal").textContent=euro(sum("fixed"));renderCol("fixed","fixedRows");$("needsTotal").textContent=euro(sum("needs"));renderCol("needs","needsRows");renderCategories();$("expenseTotal").textContent=euro(expenses());$("allExpenses").textContent=euro(expenses());$("savingTotal").textContent=euro(sum("income")-expenses());renderBalance();v48FitTwoRows()}
+function render(){realKey=v83Date().slice(0,7);syncCategoryOptions();renderPending();$("monthName").textContent=ML[cm];$("monthYear").textContent=cy;$("futureBanner").style.display=future()?"block":"none";$("incomeTotal").textContent=euro(sum("income"));renderIncome();$("fixedTotal").textContent=euro(sum("fixed"));renderCol("fixed","fixedRows");$("needsTotal").textContent=euro(sum("needs"));renderCol("needs","needsRows");renderCategories();$("expenseTotal").textContent=euro(expenses());$("allExpenses").textContent=euro(expenses());$("savingTotal").textContent=euro(sum("income")-expenses());renderBalance();v48FitTwoRows()}
 $("prevMonth").onclick=()=>{const d=new Date(cy,cm-1,1);if(d.getFullYear()<2026)return;cy=d.getFullYear();cm=d.getMonth();render()};
 $("nextMonth").onclick=()=>{const d=new Date(cy,cm+1,1);if(d.getFullYear()>2100)return;cy=d.getFullYear();cm=d.getMonth();render()};
 
@@ -1380,21 +1401,26 @@ $("newName").addEventListener("input",updateNewExpenseCategory);$("newType").add
 function openAdd(type){$("addMonth").textContent="STAI REGISTRANDO SU: "+label().toUpperCase();$("newType").value=type||"fixed";$("newName").value="";newCategoryTouched=false;$('newSubEnabled').checked=false;updateNewExpenseCategory();$("newAmount").value="";$("newDay").value="";$("newDayBox").style.display="";$("frequency").value="once";$("targetYear").value=cy;updateFreq();document.querySelectorAll(".mp").forEach(x=>{x.classList.remove("sel");x.querySelector("input").classList.add("hidden");x.querySelector("input").value=""});$("addModal").classList.add("open")}
 document.querySelectorAll("[data-add]").forEach(b=>b.onclick=e=>{e.stopPropagation();openAdd(b.dataset.add)});
 function openBalance(){
-  $("balanceModalMonth").textContent="SALDO REALE · "+label(realKey).toUpperCase();
-  $("balanceAmount").value=balanceConfigured()?Number(data.balance.amount):"";
+  $("balanceModalMonth").textContent="SALDO REALE AL "+new Date().toLocaleDateString("it-IT");
+  $("balanceAmount").value=balanceConfigured()?(data.balance.anchorIsCurrent?v83BalanceAt(v83Date()):Number(data.balance.amount)):"";
   $("clearBalanceBtn").style.display=balanceConfigured()?"block":"none";
   $("balanceModal").classList.add("open");
   setTimeout(()=>$("balanceAmount").focus(),120);
 }
 $("balanceCard").onclick=openBalance;
 $("saveBalanceBtn").onclick=()=>{
-  const amount=Number($("balanceAmount").value);
-  if(!Number.isFinite(amount))return alert("Inserisci un saldo valido.");
-  const d=new Date();
-  data.balance={amount,anchorMonth:realKey,anchorIsCurrent:true,updatedAt:d.toISOString(),updatedLabel:d.toLocaleDateString("it-IT")};
-  data.balance.paymentSnapshot=v80Snapshot(d.getDate());
+  const raw=$("balanceAmount").value.trim(),amount=Number(raw);
+  if(!raw||!Number.isFinite(amount)||Math.abs(amount)>1e12)return alert("Inserisci un saldo valido.");
+  const d=new Date(),date=v83Date(d),previous=data.balance;
+  data.balance={amount:Math.round(amount*100)/100,anchorMonth:date.slice(0,7),anchorDate:date,anchorIsCurrent:true,calculationVersion:83,updatedAt:d.toISOString(),updatedLabel:d.toLocaleDateString("it-IT")};
+  data.balance.movementSnapshot=v83CaptureSnapshot();
+  try{
+    const stored=JSON.stringify(data);localStorage.setItem(KEY,stored);
+    if(localStorage.getItem(KEY)!==stored)throw Error("Verifica del salvataggio non riuscita");
+  }catch(e){data.balance=previous;alert("Saldo non salvato: memoria del browser non disponibile o piena. Esporta un backup e riprova.");return;}
   $("balanceModal").classList.remove("open");
-  save();
+  try{dailyBackup()}catch(e){console.warn("Backup automatico non disponibile",e)}
+  render();
 };
 $("clearBalanceBtn").onclick=()=>{
   if(!confirm("Vuoi rimuovere il saldo impostato? Entrate e uscite non verranno cancellate."))return;
@@ -1404,7 +1430,7 @@ $("clearBalanceBtn").onclick=()=>{
 };
 
 function collectMonthAmounts(baseAmount){const out={};document.querySelectorAll(".mp.sel").forEach(mp=>{const m=Number(mp.dataset.m),v=Number(mp.querySelector("input").value||baseAmount);out[m]=v});return out}
-$("addBtn").onclick=()=>{const type=$("newType").value,name=$("newName").value.trim(),expenseCategory=type==="income"?undefined:$("newExpenseCategory").value,amount=Number($("newAmount").value),f=$("frequency").value,k=key();let dueDay;try{dueDay=readDay("newDay")}catch(e){return alert(e.message)}if(!name||!Number.isFinite(amount)||amount<=0)return alert("Inserisci nome e importo valido.");ensure(k);if(type!=="income"&&newCategoryTouched)learnCategory(name,expenseCategory);if(f==="once"){data.months[k][type].push({id:"o-"+Date.now(),name,amount,dueDay,expenseCategory,categoryManual:newCategoryTouched,subEnabled:$("newSubEnabled").checked})}else{const id="r-"+Date.now()+"-"+Math.random().toString(16).slice(2);let schedule;if(f==="monthly")schedule={kind:"monthly"};if(f==="annual")schedule={kind:"annual",month:Number($("annualMonth").value)};if(f==="selectedYearly"){const amounts=collectMonthAmounts(amount);if(Object.values(amounts).some(v=>!Number.isFinite(v)||v<=0))return alert("Inserisci importi validi per i mesi selezionati.");if(!Object.keys(amounts).length)return alert("Seleziona almeno un mese.");schedule={kind:"selectedYearly",amounts}}if(f==="selectedOneYear"){const amounts=collectMonthAmounts(amount);if(Object.values(amounts).some(v=>!Number.isFinite(v)||v<=0))return alert("Inserisci importi validi per i mesi selezionati.");if(!Object.keys(amounts).length)return alert("Seleziona almeno un mese.");schedule={kind:"selectedOneYear",year:Number($("targetYear").value),amounts}}data.rules[id]={id,type,name,start:k,end:null,skip:[],schedule,amount,dueDay,expenseCategory,categoryManual:newCategoryTouched,subEnabled:$("newSubEnabled").checked};if(cmp(k,realKey)<=0&&ruleActive(data.rules[id],k)){const a=amountForRule(data.rules[id],k);data.months[k][type].push({id:"i-"+id+"-"+k,name,amount:a,ruleId:id,dueDay,expenseCategory,categoryManual:newCategoryTouched,subEnabled:$("newSubEnabled").checked})}}$("addModal").classList.remove("open");save()};
+$("addBtn").onclick=()=>{const type=$("newType").value,name=$("newName").value.trim(),expenseCategory=type==="income"?undefined:$("newExpenseCategory").value,amount=Number($("newAmount").value),f=$("frequency").value,k=key();let dueDay;try{dueDay=readDay("newDay")}catch(e){return alert(e.message)}if(!name||!Number.isFinite(amount)||amount<=0)return alert("Inserisci nome e importo valido.");ensure(k);const recordedDate=k===v83Date().slice(0,7)?v83Date():undefined;if(type!=="income"&&newCategoryTouched)learnCategory(name,expenseCategory);if(f==="once"){data.months[k][type].push({id:"o-"+Date.now(),name,amount,dueDay,recordedDate,expenseCategory,categoryManual:newCategoryTouched,subEnabled:$("newSubEnabled").checked})}else{const id="r-"+Date.now()+"-"+Math.random().toString(16).slice(2);let schedule;if(f==="monthly")schedule={kind:"monthly"};if(f==="annual")schedule={kind:"annual",month:Number($("annualMonth").value)};if(f==="selectedYearly"){const amounts=collectMonthAmounts(amount);if(Object.values(amounts).some(v=>!Number.isFinite(v)||v<=0))return alert("Inserisci importi validi per i mesi selezionati.");if(!Object.keys(amounts).length)return alert("Seleziona almeno un mese.");schedule={kind:"selectedYearly",amounts}}if(f==="selectedOneYear"){const amounts=collectMonthAmounts(amount);if(Object.values(amounts).some(v=>!Number.isFinite(v)||v<=0))return alert("Inserisci importi validi per i mesi selezionati.");if(!Object.keys(amounts).length)return alert("Seleziona almeno un mese.");schedule={kind:"selectedOneYear",year:Number($("targetYear").value),amounts}}data.rules[id]={id,type,name,start:k,end:null,skip:[],schedule,amount,dueDay,recordedDate,expenseCategory,categoryManual:newCategoryTouched,subEnabled:$("newSubEnabled").checked};if(cmp(k,realKey)<=0&&ruleActive(data.rules[id],k)){const a=amountForRule(data.rules[id],k);data.months[k][type].push({id:"i-"+id+"-"+k,name,amount:a,ruleId:id,dueDay,recordedDate,expenseCategory,categoryManual:newCategoryTouched,subEnabled:$("newSubEnabled").checked})}}$("addModal").classList.remove("open");save()};
 
 function openEdit(type,item){
   pendingEdit={type,item};$("editSubEnabled").checked=!!(item.subEnabled||(item.ruleId&&data.rules[item.ruleId]?.subEnabled));
@@ -1437,7 +1463,7 @@ function applyEdit(mode){
   // Learn only after all input has passed validation. Existing rules retain their
   // historical category: monthly exceptions must never rewrite the whole series.
   if(type!=="income")learnCategory(name,expenseCategory);
-  const edited={...item,id:"edit-"+Date.now(),name,amount,dueDay,paid:type!=="income"&&$("editPaid").checked,expenseCategory,categoryManual:true,subEnabled:$("editSubEnabled").checked};delete edited.ruleId;
+  const edited={...item,id:"edit-"+Date.now(),balanceMovementId:v83Identity(item),name,amount,dueDay,paid:type!=="income"&&$("editPaid").checked,paidDate:type!=="income"&&$("editPaid").checked?(item.paidDate||(k===v83Date().slice(0,7)?v83Date():undefined)):undefined,expenseCategory,categoryManual:true,subEnabled:$("editSubEnabled").checked};delete edited.ruleId;
   if(mode==="month"){
     if(item.ruleId&&data.rules[item.ruleId]){
       const old=data.rules[item.ruleId];if(!Array.isArray(old.skip))old.skip=[];if(!old.skip.includes(k))old.skip.push(k);
@@ -1501,7 +1527,7 @@ function getBackupFileName(){
 async function exportBackup(){
   const payload={
     app:"Spese Famiglia",
-    version:"v48",
+    version:"v83",
     exportedAt:new Date().toISOString(),
     data:JSON.parse(JSON.stringify(data))
   };
@@ -1619,6 +1645,16 @@ function validateImportedArchive(parsed){
   if(restored.balance!=null){
     if(!v48ArchiveObject(restored.balance))throw new Error("Il saldo del conto non è valido.");
     restored.balance.amount=v48ArchiveAmount(restored.balance.amount,"Saldo del conto",true);v48ArchiveMonth(restored.balance.anchorMonth,"Mese del saldo");
+    if(restored.balance.anchorDate!=null&&(!v83ValidDate(restored.balance.anchorDate)||restored.balance.anchorDate.slice(0,7)!==restored.balance.anchorMonth))throw new Error("Data del saldo non valida.");
+    const snapshot=restored.balance.movementSnapshot;
+    if(snapshot!=null){
+      if(!v48ArchiveObject(snapshot)||snapshot.schemaVersion!==1||snapshot.month!==restored.balance.anchorMonth||!v83ValidDate(snapshot.asOf)||snapshot.asOf.slice(0,7)!==snapshot.month||!Array.isArray(snapshot.records)||snapshot.records.length>300000)throw new Error("Riferimento dei movimenti del saldo non valido.");
+      const seen=new Set();
+      for(const row of snapshot.records){
+        if(!v48ArchiveObject(row)||!["income","fixed","needs","policies"].includes(row.type)||typeof row.identity!=="string"||!row.identity||row.identity.length>2000||!Number.isSafeInteger(row.occurrence)||row.occurrence<0||typeof row.included!=="boolean")throw new Error("Movimento del riferimento saldo non valido.");
+        const token=JSON.stringify([row.type,row.identity,row.occurrence]);if(seen.has(token))throw new Error("Movimento duplicato nel riferimento saldo.");seen.add(token);
+      }
+    }
   }
   return restored;
 }
@@ -1630,7 +1666,7 @@ function restoreFromBackup(file){
   reader.onload=()=>{
     try{
       const restored=validateImportedArchive(JSON.parse(reader.result));
-      const snapshot={app:"Spese Famiglia",version:"v48",reason:"pre-import",createdAt:new Date().toISOString(),data:JSON.parse(JSON.stringify(data))};
+      const snapshot={app:"Spese Famiglia",version:"v83",reason:"pre-import",createdAt:new Date().toISOString(),data:JSON.parse(JSON.stringify(data))};
       // Keep this copy separate from the daily backup that save/render may refresh.
       localStorage.setItem(PRE_IMPORT_BACKUP_KEY,JSON.stringify(snapshot));
       localStorage.setItem(KEY,JSON.stringify(restored));
@@ -2076,9 +2112,11 @@ const v68Colors=['#6497b1','#1f9f83','#ed994f','#e8b900','#7569d7','#e8698e','#d
 const v68Palette=$('v68ColorChoices');for(const color of v68Colors){const b=document.createElement('button');b.type='button';b.className='v68ColorChip';b.style.background=color;b.setAttribute('aria-label','Seleziona colore '+color);b.onclick=()=>{$('v65CategoryColor').value=color;v68Palette.querySelectorAll('button').forEach(x=>x.classList.remove('selected'));b.classList.add('selected')};v68Palette.append(b)}
 $('annualOpen').onclick=e=>{e.stopPropagation();const select=$('v65AnnualYear');select.replaceChildren();const years=new Set([cy,new Date().getFullYear(),2026,...Object.keys(data.months||{}).map(k=>Number(k.slice(0,4)))]);for(const y of [...years].filter(Number.isFinite).sort((a,b)=>b-a)){const opt=document.createElement('option');opt.value=y;opt.textContent=y;select.append(opt)}select.value=cy;$('v65AnnualModal').classList.add('open');v65RenderAnnual()};$('v65AnnualYear').onchange=v65RenderAnnual;
 
-try{dailyBackup()}catch(e){console.warn("Backup automatico non disponibile",e)}function v78CurrentMonth(){const d=new Date();if(cy!==d.getFullYear()||cm!==d.getMonth()){cy=d.getFullYear();cm=d.getMonth();render()}}
+try{dailyBackup()}catch(e){console.warn("Backup automatico non disponibile",e)}function v78CurrentMonth(){const d=new Date();realKey=v83Date(d).slice(0,7);cy=d.getFullYear();cm=d.getMonth();render()}
 window.addEventListener('pageshow',()=>{if(!document.querySelector('.modal.open'))v78CurrentMonth()});
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!document.querySelector('.modal.open'))v78CurrentMonth()});
+let v83RenderedDay=v83Date();
+setInterval(()=>{const date=v83Date();if(!document.hidden&&date!==v83RenderedDay){const wasCurrent=key()===realKey;v83RenderedDay=date;realKey=date.slice(0,7);if(wasCurrent){const d=new Date();cy=d.getFullYear();cm=d.getMonth();}render();}},30000);
 
 // v71: statement transactions are isolated per budget item; never added to main expenses.
 // State initialized before any startup render or event handler.
